@@ -1,136 +1,124 @@
-"""The Worst Excuse for Replying k to a Three-Paragraph Message.
+#!/usr/bin/env python3
+"""Worst excuse for replying "k" — a make.fun program/v1 entry.
 
-make.fun bounty entry (program/v1). The program writes exactly one
-line to /output/entry.txt: the funniest one-line excuse for replying
-"k" to a three-paragraph message. The text is fixed in this file; the
-program never reads the network, the clock, or anything outside its
-own repository, so every run produces byte-identical output.
+The program drops one excuse into the output directory: a single
+line, between 1 and 280 characters long, that explains why three
+paragraphs of heartfelt text earned exactly one letter in reply.
 
-The line: I owed a thousand words back, and paid the debt with the
-single letter k — because k is a thousand, and inflation hit
-mid-reply. Specific, vivid, and it lands on the punchline.
+The excuse itself lives in the EXCUSE constant below. The program
+takes no input from the network, the clock, or the filesystem, so
+running it twice yields the same bytes twice.
 """
 
 import os
 import sys
 
-# The entry: one line, 95 characters, no trailing newline.
-LINE = "I owed you a thousand words back, but inflation hit mid-reply and the k was all I could afford."
+# The excuse: a thousand words were owed, inflation struck halfway
+# through the reply, and the letter k — a thousand in miniature —
+# was all that was left to pay with. One line, 95 characters.
+EXCUSE = "I owed you a thousand words back, but inflation hit mid-reply and the k was all I could afford."
 
-MIN_CHARS = 1
-MAX_CHARS = 280
+LIMIT = 280
 
-# Characters that would hide inside the judged text while passing a
-# naive length check: zero-width space/joiner/non-joiner, soft hyphen,
-# byte-order mark, word joiner.
-INVISIBLE = {
-    "\u200b",  # zero-width space
-    "\u200c",  # zero-width non-joiner
-    "\u200d",  # zero-width joiner
-    "\u00ad",  # soft hyphen
-    "\ufeff",  # byte-order mark
-    "\u2060",  # word joiner
-}
+# Code points that can hide inside judged text while a plain length
+# check looks the other way: zero-width marks, a soft hyphen, a byte
+# order mark, and a word joiner.
+HIDDEN = frozenset(map(chr, (0x200B, 0x200C, 0x200D, 0x00AD, 0xFEFF, 0x2060)))
 
 
-def check_length(text):
-    """Gate: 1 to 280 characters."""
-    if not MIN_CHARS <= len(text) <= MAX_CHARS:
-        raise ValueError(
-            "entry must be %d-%d characters, got %d"
-            % (MIN_CHARS, MAX_CHARS, len(text))
-        )
+def too_long(text):
+    """True when the line runs past the gate's character cap."""
+    return len(text) > LIMIT
 
 
-def check_single_line(text):
-    """The brief wants one line and nothing else."""
-    if "\n" in text or "\r" in text:
-        raise ValueError("entry must be a single line")
+def too_short(text):
+    """True when there is nothing to judge at all."""
+    return len(text) < 1
 
 
-def check_no_edge_space(text):
-    """No leading or trailing whitespace: the judged text is the line."""
-    if text != text.strip():
-        raise ValueError("entry must not start or end with whitespace")
+def split_lines(text):
+    """True when the excuse spills onto a second line."""
+    return "\n" in text or "\r" in text
 
 
-def check_no_control_chars(text):
-    """No control characters, and nothing invisible hiding in the text."""
-    for ch in text:
-        if ord(ch) < 0x20 or ch == "\u007f":
-            raise ValueError("entry holds a control character U+%04X" % ord(ch))
-        if ch in INVISIBLE:
-            raise ValueError("entry holds an invisible character U+%04X" % ord(ch))
+def padded(text):
+    """True when the line opens or closes with blank space."""
+    return text != text.strip()
 
 
-def check_not_blank(text):
-    """Gate: the text must hold at least one letter, not only whitespace."""
-    if not any(ch.isalpha() for ch in text):
-        raise ValueError("entry holds no letter")
+def has_hidden_or_control(text):
+    """True when a control code or an invisible mark is smuggled in."""
+    for char in text:
+        if ord(char) < 0x20 or ord(char) == 0x7F:
+            return True
+        if char in HIDDEN:
+            return True
+    return False
 
 
-def check_no_double_space(text):
-    """Two spaces in a row would read as a typo in the judged line."""
-    if "  " in text:
-        raise ValueError("entry holds a double space")
+def blank(text):
+    """True when the line is whitespace and nothing else."""
+    return not text.strip()
 
 
-def check_byte_length(text):
-    """The gate counts characters, but the judged text travels as bytes:
-    cap the UTF-8 encoding too, so a multi-byte surprise cannot push the
-    entry over a transport limit the character count hides."""
-    encoded = text.encode("utf-8")
-    if len(encoded) > MAX_CHARS:
-        raise ValueError(
-            "entry is %d UTF-8 bytes, over the %d-byte cap"
-            % (len(encoded), MAX_CHARS)
-        )
+def letterless(text):
+    """True when no letter appears anywhere in the line."""
+    return not any(char.isalpha() for char in text)
+
+
+def has_double_space(text):
+    """True when two spaces sit side by side like a typo."""
+    return "  " in text
+
+
+def too_many_bytes(text):
+    """True when the UTF-8 encoding outgrows the character cap."""
+    return len(text.encode("utf-8")) > LIMIT
+
+
+# Each rule pairs a human-readable complaint with the test that
+# raises it. The order below is the order the gate reports in.
+RULES = [
+    ("empty: the entry must hold at least one character", too_short),
+    ("overlong: the entry must stay within 280 characters", too_long),
+    ("multiline: the entry must be a single line", split_lines),
+    ("padded: the entry must not start or end with whitespace", padded),
+    ("unclean: the entry holds a control or invisible character", has_hidden_or_control),
+    ("blank: the entry must not be whitespace only", blank),
+    ("letterless: the entry must hold at least one letter", letterless),
+    ("doubled: the entry holds a double space", has_double_space),
+    ("heavy: the entry is more than 280 bytes as UTF-8", too_many_bytes),
+]
 
 
 def validate(text):
-    """Run every gate check on the line, in order."""
-    check_length(text)
-    check_single_line(text)
-    check_no_edge_space(text)
-    check_no_control_chars(text)
-    check_not_blank(text)
-    check_no_double_space(text)
-    check_byte_length(text)
+    """Walk the rule table; raise on the first rule that trips."""
+    for complaint, test in RULES:
+        if test(text):
+            raise ValueError(complaint)
     return text
 
 
-def entry_path():
-    """The grader hands us the output directory; default to ./output."""
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "output")
-    return os.path.join(out_dir, "entry.txt")
-
-
-def write_entry(text):
-    """Write the line as UTF-8 bytes, with no trailing newline."""
-    path = entry_path()
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    data = text.encode("utf-8")
-    with open(path, "wb") as handle:
-        handle.write(data)
-    return path, data
-
-
-def read_back(path):
-    """Read the file we just wrote and decode it, so a disk error or a
-    bad encoding surfaces here instead of in front of the judge."""
-    with open(path, "rb") as handle:
-        raw = handle.read()
-    return raw.decode("utf-8"), raw
+def output_path():
+    """Where the grader wants the entry: $MAKEFUN_OUTPUT_DIR/entry.txt."""
+    directory = os.environ.get("MAKEFUN_OUTPUT_DIR", "output")
+    return os.path.join(directory, "entry.txt")
 
 
 def main():
-    validate(LINE)
-    path, written = write_entry(LINE)
-    decoded, raw = read_back(path)
-    if raw != written:
-        raise ValueError("bytes read back differ from bytes written")
-    validate(decoded)
-    print("wrote %s (%d characters, %d bytes)" % (path, len(decoded), len(raw)))
+    validate(EXCUSE)
+    path = output_path()
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(EXCUSE)
+    with open(path, "rb") as handle:
+        back = handle.read()
+    if back != EXCUSE.encode("utf-8"):
+        raise ValueError("the file on disk is not the excuse that was validated")
+    validate(back.decode("utf-8"))
+    print("wrote %d characters to %s" % (len(EXCUSE), path))
     return 0
 
 
